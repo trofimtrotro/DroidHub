@@ -1,0 +1,31 @@
+# Build artifacts
+/target/
+/dist/
+**/__pycache__/
+*.pyc
+*.pdb
+
+# Local runtime data (never commit)
+/avd/
+/logs/
+/icons/
+/userhome/
+/sdk/
+/scrcpy/
+/apps.toml
+/config.toml
+*.log
+
+# Internal notes/reports
+/FINAL_REPORT.md
+/CURATOR_REPORT.md
+/PERF.md
+
+# Local-only helper scripts
+/scripts/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

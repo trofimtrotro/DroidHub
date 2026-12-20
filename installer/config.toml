@@ -1,0 +1,16 @@
+sdk_dir = "sdk"
+avd_home = "avd"
+user_home = "userhome"
+scrcpy_dir = "scrcpy"
+logs_dir = "logs"
+avd_name = "droid"
+adb_server_port = 5038
+console_port = 5554
+ram_mb = 4096
+cpu_cores = 4
+quick_boot = true
+exit_timeout_secs = 60
+gpu_mode = "host"
+animation_scale = 1.0
+keyboard_mode = "uhid"
+dns_servers = "1.1.1.1,8.8.8.8"
