@@ -1,6 +1,6 @@
 [package]
 name = "droidlite"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "Лёгкий портативный лаунчер официального Android Emulator"
 license = "MIT"
