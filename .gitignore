@@ -16,13 +16,9 @@
 /config.toml
 *.log
 
-# Internal notes/reports
-/FINAL_REPORT.md
-/CURATOR_REPORT.md
-/PERF.md
-
-# Local-only helper scripts
+# Local-only helper scripts and installer sources
 /scripts/
+/installer/
 
 # Editors / OS
 .vscode/
