@@ -3,6 +3,7 @@
 mod config;
 mod core;
 mod display;
+mod gfx;
 mod hub;
 mod apk;
 mod bundle;

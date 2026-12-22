@@ -24,7 +24,7 @@ pub fn start_shortcut(core: &Arc<Core>, package: &str) -> Result<(), String> {
         OsString::from("--new-display"),
         OsString::from("--no-vd-system-decorations"),
         OsString::from(format!("--start-app={package}")),
-        OsString::from(format!("--window-title={label} — DroidHub")),
+        OsString::from(format!("--window-title={label} - DroidHub")),
     ];
     if config.keyboard_mode == "uhid" {
         args.push(OsString::from("--keyboard=uhid"));

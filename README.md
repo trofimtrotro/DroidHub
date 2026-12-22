@@ -16,7 +16,7 @@ DroidHub запускает эмулятор, открывает рабочий 
 
 ## Установка
 
-Готовый установщик `DroidHub-Setup-0.1.0.exe` публикуется в разделе **Releases**.
+Готовый установщик `DroidHub-Setup-0.1.1.exe` публикуется в разделе **Releases**.
 
 - Установка для текущего пользователя в `%LOCALAPPDATA%\Programs\DroidHub` (администратор не требуется).
 - Создаётся ярлык **DroidHub** на рабочем столе и в меню «Пуск», а также ассоциация «Открыть с помощью» для `.apk`, `.apkm`, `.xapk`, `.apks`. Ключи `UserChoice` не изменяются: в Windows 11 при первом открытии APK выберите «Открыть с помощью» → DroidHub → «Всегда».
@@ -76,7 +76,7 @@ cargo build --release --locked
 powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1 -RuntimeRoot C:\path\to\runtime
 ```
 
-Результат появится в `dist\DroidHub-Setup-0.1.0.exe`. Сценарий установщика — `installer\DroidHub.iss`; чистые шаблоны `config.toml` и AVD лежат в `installer\`.
+Результат появится в `dist\DroidHub-Setup-0.1.1.exe`. Сценарий установщика — `installer\DroidHub.iss`; чистые шаблоны `config.toml` и AVD лежат в `installer\`.
 
 ## Лицензия
 
