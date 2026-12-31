@@ -1,21 +1,23 @@
 use crate::config::Config;
-use crate::core;
+use crate::core::{self, RunState};
 use crate::gfx;
 use crate::log_line;
 use crate::theme::{self, rgb, ButtonKind};
 use crate::ui;
 use std::ffi::OsStr;
+use std::fs;
 use std::mem::zeroed;
 use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, EndPaint, PAINTSTRUCT,
-    ScreenToClient, UpdateWindow,
+    BeginPaint, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, EndPaint, InvalidateRect,
+    PAINTSTRUCT, ScreenToClient, UpdateWindow,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const QUICK_BOOT: i32 = 3004;
@@ -28,9 +30,11 @@ const GPU_MODE: i32 = 3010;
 const ANIMATION_SCALE: i32 = 3011;
 const KEYBOARD_MODE: i32 = 3012;
 const SETTINGS_CLOSE: i32 = 3013;
+const SNAPSHOT_DELETE: i32 = 3014;
+const SNAPSHOT_STATUS: i32 = 3015;
 
 const CLIENT_W: i32 = 520;
-const CLIENT_H: i32 = 474;
+const CLIENT_H: i32 = 516;
 const TITLEBAR_H: i32 = 50;
 
 static SETTINGS_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -120,7 +124,7 @@ fn control(
             let kind = match id {
                 QUICK_BOOT => ButtonKind::Check,
                 SAVE => ButtonKind::Primary,
-                CANCEL => ButtonKind::Secondary,
+                CANCEL | SNAPSHOT_DELETE => ButtonKind::Secondary,
                 SETTINGS_CLOSE => ButtonKind::WinClose,
                 _ => ButtonKind::Push,
             };
@@ -152,6 +156,78 @@ fn combo_add(hwnd: HWND, value: &str) {
     unsafe {
         SendMessageW(hwnd, CB_ADDSTRING, 0, wide(value).as_ptr() as LPARAM);
     }
+}
+
+fn format_size(bytes: u64) -> String {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    if bytes as f64 >= GIB {
+        format!("{:.1} ГБ", bytes as f64 / GIB).replace('.', ",")
+    } else {
+        format!("{:.0} МБ", (bytes as f64 / MIB).max(1.0))
+    }
+}
+
+fn dir_size(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let entry_path = entry.path();
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if metadata.is_dir() {
+            total += dir_size(&entry_path);
+        } else {
+            total += metadata.len();
+        }
+    }
+    total
+}
+
+fn update_snapshot_ui(hwnd: HWND) {
+    let core = core::global();
+    let config = core.config();
+    let dir = core::snapshot_dir(&config, &core.root);
+    let running = core.run_state() != RunState::Stopped;
+    let exists = dir.is_dir();
+    let (status, enabled) = if running {
+        ("Снапшот: эмулятор запущен".to_string(), false)
+    } else if exists {
+        (
+            format!("Снапшот default_boot: {}", format_size(dir_size(&dir))),
+            true,
+        )
+    } else {
+        ("Снапшот default_boot: нет".to_string(), false)
+    };
+    set_text(hwnd, SNAPSHOT_STATUS, &status);
+    unsafe {
+        let button = GetDlgItem(hwnd, SNAPSHOT_DELETE);
+        EnableWindow(button, enabled as i32);
+        InvalidateRect(button, null(), 1);
+    }
+}
+
+fn delete_snapshot(hwnd: HWND) {
+    let core = core::global();
+    if core.run_state() != RunState::Stopped {
+        update_snapshot_ui(hwnd);
+        return;
+    }
+    let config = core.config();
+    let dir = core::snapshot_dir(&config, &core.root);
+    if dir.is_dir() {
+        match fs::remove_dir_all(&dir) {
+            Ok(()) => log_line!("Снапшот default_boot удалён в настройках"),
+            Err(error) => {
+                ui::fatal(&format!("Не удалось удалить снапшот: {error}"));
+            }
+        }
+    }
+    update_snapshot_ui(hwnd);
 }
 
 fn fill(hwnd: HWND) {
@@ -234,9 +310,21 @@ fn save(hwnd: HWND) {
         return;
     }
     config.avd_home = PathBuf::from(avd_home.trim());
+    let quick_boot = config.quick_boot;
     if let Err(error) = core::global().update_config(config) {
         ui::fatal(&error);
         return;
+    }
+    let core = core::global();
+    if !quick_boot && core.run_state() == RunState::Stopped {
+        let config = core.config();
+        let dir = core::snapshot_dir(&config, &core.root);
+        if dir.is_dir() {
+            match fs::remove_dir_all(&dir) {
+                Ok(()) => log_line!("Снапшот default_boot удалён (быстрый запуск выключен)"),
+                Err(error) => log_line!("Не удалось удалить снапшот {}: {error}", dir.display()),
+            }
+        }
     }
     log_line!("Настройки сохранены; применение при следующем запуске");
     close(hwnd);
@@ -305,61 +393,94 @@ unsafe extern "system" fn settings_proc(
                 control(
                     hwnd,
                     "BUTTON",
-                    "Быстрый запуск со снапшотом",
+                    "Быстрый запуск из снапшота",
                     BS_AUTOCHECKBOX as u32 | WS_TABSTOP,
                     20,
-                    64,
-                    360,
+                    62,
+                    420,
                     32,
                     QUICK_BOOT,
                 );
-                label(hwnd, "Производительность", 20, 108, 260);
-                label(hwnd, "ОЗУ, МБ", 20, 144, 170);
+                control(
+                    hwnd,
+                    "STATIC",
+                    "Включён: состояние сохраняется в снапшот (~4 ГБ) и загрузка быстрее.\nВыключен: каждый запуск холодный, снапшот не используется и удаляется.",
+                    0,
+                    20,
+                    92,
+                    480,
+                    34,
+                    0,
+                );
+                control(
+                    hwnd,
+                    "STATIC",
+                    "Снапшот default_boot: нет",
+                    0,
+                    20,
+                    130,
+                    300,
+                    30,
+                    SNAPSHOT_STATUS,
+                );
+                control(
+                    hwnd,
+                    "BUTTON",
+                    "Удалить снапшот",
+                    WS_TABSTOP,
+                    336,
+                    128,
+                    164,
+                    34,
+                    SNAPSHOT_DELETE,
+                );
+                label(hwnd, "Производительность", 20, 172, 260);
+                label(hwnd, "ОЗУ, МБ", 20, 204, 170);
                 control(
                     hwnd,
                     "EDIT",
                     "",
                     WS_BORDER | ES_NUMBER as u32 | WS_TABSTOP,
                     204,
-                    140,
+                    200,
                     120,
                     30,
                     RAM_MB,
                 );
-                label(hwnd, "Число ядер", 20, 184, 170);
+                label(hwnd, "Число ядер", 20, 242, 170);
                 control(
                     hwnd,
                     "EDIT",
                     "",
                     WS_BORDER | ES_NUMBER as u32 | WS_TABSTOP,
                     204,
-                    180,
+                    238,
                     120,
                     30,
                     CPU_CORES,
                 );
-                label(hwnd, "Режим GPU", 20, 224, 170);
+                label(hwnd, "Режим GPU", 20, 278, 170);
                 let gpu = control(
                     hwnd,
                     "COMBOBOX",
                     "",
                     CBS_DROPDOWNLIST as u32 | WS_TABSTOP,
                     204,
-                    218,
+                    272,
                     300,
                     160,
                     GPU_MODE,
                 );
                 combo_add(gpu, "host: аппаратный GPU");
                 combo_add(gpu, "auto: автоматически");
-                label(hwnd, "Масштаб анимаций", 20, 264, 170);
+                label(hwnd, "Масштаб анимаций", 20, 316, 170);
                 let animation = control(
                     hwnd,
                     "COMBOBOX",
                     "",
                     CBS_DROPDOWNLIST as u32 | WS_TABSTOP,
                     204,
-                    258,
+                    310,
                     300,
                     160,
                     ANIMATION_SCALE,
@@ -367,28 +488,28 @@ unsafe extern "system" fn settings_proc(
                 combo_add(animation, "1,0: системные");
                 combo_add(animation, "0,5: ускоренные");
                 combo_add(animation, "0: выключены");
-                label(hwnd, "Клавиатура scrcpy", 20, 304, 170);
+                label(hwnd, "Клавиатура scrcpy", 20, 354, 170);
                 let keyboard = control(
                     hwnd,
                     "COMBOBOX",
                     "",
                     CBS_DROPDOWNLIST as u32 | WS_TABSTOP,
                     204,
-                    298,
+                    348,
                     300,
                     160,
                     KEYBOARD_MODE,
                 );
                 combo_add(keyboard, "стандартная (sdk)");
                 combo_add(keyboard, "uhid (физическая)");
-                label(hwnd, "Папка AVD", 20, 344, 170);
+                label(hwnd, "Папка AVD", 20, 392, 170);
                 control(
                     hwnd,
                     "EDIT",
                     "",
                     WS_BORDER | ES_AUTOHSCROLL as u32 | WS_TABSTOP,
                     204,
-                    340,
+                    388,
                     300,
                     30,
                     AVD_HOME,
@@ -399,7 +520,7 @@ unsafe extern "system" fn settings_proc(
                     "Изменения применяются при следующем запуске эмулятора",
                     0,
                     20,
-                    382,
+                    424,
                     480,
                     20,
                     0,
@@ -410,7 +531,7 @@ unsafe extern "system" fn settings_proc(
                     "Сохранить",
                     WS_TABSTOP,
                     340,
-                    408,
+                    452,
                     140,
                     42,
                     SAVE,
@@ -421,7 +542,7 @@ unsafe extern "system" fn settings_proc(
                     "Отмена",
                     WS_TABSTOP,
                     208,
-                    408,
+                    452,
                     120,
                     42,
                     CANCEL,
@@ -438,6 +559,13 @@ unsafe extern "system" fn settings_proc(
                     SETTINGS_CLOSE,
                 );
                 fill(hwnd);
+                update_snapshot_ui(hwnd);
+                0
+            }
+            WM_ACTIVATE => {
+                if (wparam & 0xFFFF) != 0 {
+                    update_snapshot_ui(hwnd);
+                }
                 0
             }
             WM_ERASEBKGND => 1,
@@ -450,6 +578,7 @@ unsafe extern "system" fn settings_proc(
                     x if x == SAVE as usize => save(hwnd),
                     x if x == CANCEL as usize || x == 2 => close(hwnd),
                     x if x == SETTINGS_CLOSE as usize => close(hwnd),
+                    x if x == SNAPSHOT_DELETE as usize => delete_snapshot(hwnd),
                     x if x == QUICK_BOOT as usize => {
                         let button = GetDlgItem(hwnd, QUICK_BOOT);
                         let checked = theme::button_checked(button);

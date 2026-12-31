@@ -6,7 +6,7 @@ use crate::{log_line, PROJECT_NAME};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -70,6 +70,7 @@ pub(crate) struct State {
     emulator: Option<Process>,
     adb_server: Option<Process>,
     pub(crate) extra_scrcpy: Vec<Process>,
+    snapshot_to_clean: Option<PathBuf>,
 }
 
 pub struct Core {
@@ -117,6 +118,7 @@ impl Core {
                 emulator: None,
                 adb_server: None,
                 extra_scrcpy: Vec::new(),
+                snapshot_to_clean: None,
             }),
             job: Arc::new(Job::new()?),
             cancel: AtomicBool::new(false),
@@ -317,6 +319,23 @@ fn set_hardware_keyboard(text: &str) -> String {
     result
 }
 
+pub(crate) fn snapshot_dir(config: &Config, root: &Path) -> PathBuf {
+    config
+        .avd(root)
+        .join(format!("{}.avd", config.avd_name))
+        .join("snapshots")
+        .join("default_boot")
+}
+
+fn remove_snapshot_dir(dir: &Path) {
+    if dir.exists() {
+        match fs::remove_dir_all(dir) {
+            Ok(()) => log_line!("Снапшот default_boot удалён (быстрый запуск выключен)"),
+            Err(error) => log_line!("Не удалось удалить снапшот {}: {error}", dir.display()),
+        }
+    }
+}
+
 fn ensure_hardware_keyboard(config: &Config, root: &std::path::Path) -> Result<(), String> {
     let path = config
         .avd(root)
@@ -412,6 +431,9 @@ fn start_internal(desktop: bool) {
             core.pending_apks.lock().unwrap().clear();
             core.pending_launches.lock().unwrap().clear();
             let _ = core.job.terminate();
+            if let Some(dir) = core.state.lock().unwrap().snapshot_to_clean.take() {
+                remove_snapshot_dir(&dir);
+            }
             let mut state = core.state.lock().unwrap();
             state.emulator = None;
             state.adb_server = None;
@@ -434,6 +456,11 @@ fn start_blocking(core: &Arc<Core>) -> Result<(), String> {
         if !program.is_file() {
             return Err(format!("Не найден {}", program.display()));
         }
+    }
+    let snapshot = snapshot_dir(&config, &core.root);
+    if !config.quick_boot {
+        remove_snapshot_dir(&snapshot);
+        core.state.lock().unwrap().snapshot_to_clean = Some(snapshot);
     }
     let started = Instant::now();
     let adb_server = spawn_adb_server(
@@ -470,7 +497,7 @@ fn start_blocking(core: &Arc<Core>) -> Result<(), String> {
         args.push(OsString::from("-no-snapshot-load"));
     }
     if !config.quick_boot {
-        args.push(OsString::from("-no-snapshot-save"));
+        args.push(OsString::from("-no-snapshot"));
     }
     if let Some(dns_servers) = &config.dns_servers {
         args.extend(strings(&["-dns-server", dns_servers]));
@@ -514,7 +541,11 @@ fn start_blocking(core: &Arc<Core>) -> Result<(), String> {
             }
         }
         if Instant::now() >= deadline {
-            return Err("Таймаут ожидания sys.boot_completed (180 с)".into());
+            let mut message = "Таймаут ожидания sys.boot_completed (180 с)".to_string();
+            if config.quick_boot && snapshot_dir(&config, &core.root).is_dir() {
+                message.push_str(". Если эмулятор завис на снапшоте, удалите снапшот в настройках.");
+            }
+            return Err(message);
         }
         let output = core.device_output(
             &strings(&["shell", "getprop", "sys.boot_completed"]),
@@ -675,6 +706,9 @@ fn monitor_process(core: Arc<Core>, process: Process) {
         core.pending_launches.lock().unwrap().clear();
         let _lifecycle = core.lifecycle.lock().unwrap();
         cleanup_adb_and_job(&core);
+        if let Some(dir) = core.state.lock().unwrap().snapshot_to_clean.take() {
+            remove_snapshot_dir(&dir);
+        }
         let _apk = core.apk_lock.lock().unwrap();
         let mut state = core.state.lock().unwrap();
         state.emulator = None;
@@ -748,6 +782,9 @@ pub fn stop(exit_after: bool) {
             }
         }
         cleanup_adb_and_job(&core);
+        if let Some(dir) = core.state.lock().unwrap().snapshot_to_clean.take() {
+            remove_snapshot_dir(&dir);
+        }
         let _apk = core.apk_lock.lock().unwrap();
         let mut state = core.state.lock().unwrap();
         state.emulator = None;
